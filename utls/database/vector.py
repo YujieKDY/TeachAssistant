@@ -7,14 +7,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from utls.config import Config   # 必须先导入：配置统一由 config.py 提供，并覆盖 pymilvus 读取的环境变量
+from utls.logger import get_project_logger
 from pymilvus import DataType, MilvusClient
-from utls.database.sql import MySQLoperator, read_excel
+from utls.database.depends import read_excel
 
-# VARCHAR 的 max_length 在 Milvus 里按 UTF-8 字节数计算（1 个汉字 3 字节）
-TEXT_MAX_LENGTH = 8192
+logger = get_project_logger(__name__)
 
-
-def _truncate_utf8(text: str, max_bytes: int = TEXT_MAX_LENGTH) -> str:
+def _truncate_utf8(text: str, max_bytes: int = Config.TEXT_MAX_LENGTH) -> str:
     """按 UTF-8 字节数截断，避免把多字节字符截半。"""
     raw = text.encode("utf-8")
     if len(raw) <= max_bytes:
@@ -67,7 +66,10 @@ class MilvusOperator:
             )
             loaded.append(f"rerank={rerank_model_path}")
 
-        print(f"已加载模型: {', '.join(loaded)}" if loaded else "未指定模型路径，未加载任何模型。")
+        if loaded:
+            logger.info("已加载模型: %s", ", ".join(loaded))
+        else:
+            logger.info("未指定模型路径，未加载任何模型。")
 
     def save_column_from_excel(
             self,
@@ -96,7 +98,7 @@ class MilvusOperator:
         schema = self.client.create_schema(auto_id=True, enable_dynamic_field=True)
         # 注意参数名是 field_name / datatype（不是 name / dtype）
         schema.add_field(field_name="id", datatype=DataType.INT64, is_primary=True)
-        schema.add_field(field_name="text", datatype=DataType.VARCHAR, max_length=TEXT_MAX_LENGTH)
+        schema.add_field(field_name="text", datatype=DataType.VARCHAR, max_length=Config.TEXT_MAX_LENGTH)
         schema.add_field(field_name="dense", datatype=DataType.FLOAT_VECTOR, dim=Config.DENSE_DIM)
         schema.add_field(field_name="sparse", datatype=DataType.SPARSE_FLOAT_VECTOR)
 
@@ -152,10 +154,10 @@ class MilvusOperator:
 
             self.client.insert(collection_name=collection_name, data=rows)
             total += len(rows)
-            print(f"已写入 {total}/{len(texts)} 条")
+            logger.info("已写入 %s/%s 条", total, len(texts))
 
         self.client.flush(collection_name)
-        print(f"共写入集合 '{collection_name}' {total} 条数据。")
+        logger.info("共写入集合 '%s' %s 条数据。", collection_name, total)
 
 
     def save_from_sql(self, sql_operator, table_name: str, do_backup: bool = False):
@@ -263,7 +265,7 @@ if __name__ == "__main__":
     collection = 'qa_hybrid'
 
     with MilvusOperator() as milvus_operator:
-        print(f"已连接 {Config.milvus_uri()}")
+        logger.info("已连接 %s", Config.milvus_uri())
 
         milvus_operator.save_column_from_excel(
             path=str(file_path),
@@ -274,10 +276,10 @@ if __name__ == "__main__":
             device='cuda',              # 没有 GPU 就改成 'cpu'
         )
 
-        print(f"现有集合: {milvus_operator.client.list_collections()}")
-        print("集合条数:", milvus_operator.client.query(
+        logger.info("现有集合: %s", milvus_operator.client.list_collections())
+        logger.info("集合条数: %s", milvus_operator.client.query(
             collection, filter='', output_fields=['count(*)'], consistency_level='Strong'))
-        print("前 3 条:", milvus_operator.client.query(
+        logger.info("前 3 条: %s", milvus_operator.client.query(
             collection, filter='', limit=3, output_fields=['id', 'text']))
 
         # 混合检索并打印结果
@@ -293,11 +295,11 @@ if __name__ == "__main__":
             device='cuda',
         )
 
-        print(f"\n查询: {query}  (共 {len(results)} 条)")
+        logger.info("\n查询: %s  (共 %s 条)", query, len(results))
         for i, r in enumerate(results, 1):
             line = f"  {i}. id={r['id']} score={r['score']:.4f}"
             if 'rerank_score' in r:
                 line += f" rerank={r['rerank_score']:.4f}"
-            print(line)
-            print(f"     {r['text']}")
+            logger.info(line)
+            logger.info("     %s", r['text'])
         

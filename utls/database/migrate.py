@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path
-import pandas as pd
+from depends import read_excel
 import os
 import csv
 from datetime import datetime
@@ -9,55 +9,29 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
 from utls.config import Config
+from utls.database.depends import sync_engine as default_engine
+from utls.logger import get_project_logger
 
-# 读取 Excel 或 CSV 文件，并返回 DataFrame
-def read_excel(
-        path: str,
-        encoding: str = 'utf-8',
-        auto_seq: bool = True,
-        seq_col: str = '序号'
-    ) -> pd.DataFrame:
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"文件不存在: {path}")
-
-    ext = os.path.splitext(path)[1].lower()
-    if ext == '.csv':
-        try:
-            df = pd.read_csv(path, encoding=encoding)
-        except UnicodeDecodeError:
-            df = pd.read_csv(path, encoding='gbk')
-    elif ext in ('.xls', '.xlsx'):
-        df = pd.read_excel(path)
-    else:
-        raise ValueError(f"不支持的文件类型: {ext}")
-
-    df.columns = [str(c).strip().lstrip('\ufeff') for c in df.columns]
-
-    if auto_seq and seq_col not in df.columns:
-        df.insert(0, seq_col, range(1, len(df) + 1))
-
-    return df
+logger = get_project_logger(__name__)
 
 
-class SQLOperator:
-    def __init__(self):
-        try:
-            # Config.sqlalchemy_uri() 需返回 postgresql+psycopg://user:pass@host:port/db
-            self.engine = create_engine(
-                Config.sqlalchemy_uri(),
-                pool_pre_ping=True,
-                isolation_level="AUTOCOMMIT",  # 等价于原来 pymysql 的 autocommit=True
-            )
-        except Exception as e:
-            raise Exception(f"数据库连接失败，错误信息: {e}")
+
+class TableCoverter:
+    def __init__(self, engine=None):
+        # 复用 depends.py 里的共享同步引擎
+        self.engine = engine if engine is not None else default_engine
+        # self._owns_engine = engine is not None   # 外部传进来的引擎由外部负责
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        self.engine.dispose()
+        # 共享引擎不在这里 dispose，否则会影响其它使用者
+        # if self._owns_engine:
+        #       self.engine.dispose()
         return False
 
     def _table_exists(self, table_name: str) -> bool:
@@ -72,22 +46,28 @@ class SQLOperator:
             ).first()
         return row is not None
 
-    def save_from_excel(
+    def excel2table(
             self,
             path: str,
-            table_name: str,
+            rename: bool = False,
+            table_name: str = None,
             do_backup: bool = False
         ):
         df = read_excel(path)
         df.columns = df.columns.astype(str)
+
+        # 默认表名为 Excel 文件名（不含扩展名），若 rename 为 True，则使用传入的 table_name 覆盖。
+        if not rename:
+            table_name = os.path.splitext(os.path.basename(path))[0]
 
         if do_backup and self._table_exists(table_name):
             self.backup2csv(table_name)
 
         try:
             df.to_sql(name=table_name, con=self.engine, if_exists='replace', index=False)
-            print(f"数据已成功保存到 PostgreSQL 表 '{table_name}' 中。")
+            logger.info(f"数据已成功保存到 PostgreSQL 表 '{table_name}' 中。")
         except Exception as e:
+            logger.error("保存数据到 PostgreSQL 失败", exc_info=True)
             raise Exception(f"保存数据到 PostgreSQL 失败，错误信息: {e}")
 
     def backup2csv(
@@ -122,10 +102,17 @@ class SQLOperator:
         except Exception as e:
             raise Exception(f"备份表失败，错误信息: {e}")
 
-        print(f"表 '{table_name}' 已备份到 '{csv_path}'。")
+        logger.info(f"表 '{table_name}' 已备份到 '{csv_path}'。")
 
 
 if __name__ == "__main__":
-    file_path = PROJECT_ROOT / 'doc' / 'qa.csv'
-    with PostgresOperator() as pg_operator:
-        pg_operator.save_from_excel(path=str(file_path), table_name='qa', do_backup=False)
+    pass
+
+    # 把 Excel/CSV 文件导入 PostgreSQL 表，若表已存在则先备份。
+    # file_path = PROJECT_ROOT / 'doc' / 'qa.csv'
+    # with TableCoverter() as table_coverter:
+    #     table_coverter.excel2table(path=str(file_path), table_name='qa', do_backup=False)
+
+    # 执行 SQL 文件创建表结构（已拆到 schema.py）
+    # from utls.database.schema import execute_sql_file
+    # execute_sql_file(PROJECT_ROOT / 'scripts' / 'create_sql.sql')

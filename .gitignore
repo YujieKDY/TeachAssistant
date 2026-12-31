@@ -1,0 +1,25 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 日志
+logs/
+
+# 环境变量与密钥（不要提交真实密钥）
+.env
+.env.local
+.env.*.local
+.env.bak*
+!.env.example
+
+# Docker 数据卷
+volumes/
+
+# 自动备份的数据文件
+backup/
+
+# 编辑器 / 系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
